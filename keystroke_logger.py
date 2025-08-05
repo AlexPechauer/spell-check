@@ -11,6 +11,7 @@ from typing import Optional, Callable
 import logging
 from pynput import keyboard
 from pynput.keyboard import Key, Controller
+from redis_buffer import HybridBuffer
 
 
 class KeystrokeLogger:
@@ -18,7 +19,9 @@ class KeystrokeLogger:
     
     def __init__(self, buffer_size: int = 100, pause_threshold: float = 2.0, 
                  log_callback: Optional[Callable[[str], None]] = None,
-                 auto_retype: bool = True):
+                 auto_retype: bool = True, spell_checker=None,
+                 use_redis: bool = True, redis_host: str = 'localhost',
+                 redis_port: int = 6379, redis_db: int = 0):
         """
         Initialize the keystroke logger.
         
@@ -27,14 +30,26 @@ class KeystrokeLogger:
             pause_threshold: Time in seconds to wait before considering it a pause
             log_callback: Optional callback function to handle logged keystrokes
             auto_retype: Whether to automatically delete and retype sentences
+            spell_checker: Optional spell checker instance for auto-correction
+            use_redis: Whether to use Redis for buffer storage
+            redis_host: Redis server host
+            redis_port: Redis server port
+            redis_db: Redis database number
         """
         self.buffer_size = buffer_size
         self.pause_threshold = pause_threshold
         self.log_callback = log_callback
         self.auto_retype = auto_retype
+        self.spell_checker = spell_checker
         
-        # Circular buffer for keystrokes
-        self.buffer = deque(maxlen=buffer_size)
+        # Use hybrid buffer (Redis + local fallback)
+        self.buffer = HybridBuffer(
+            buffer_size=buffer_size,
+            redis_host=redis_host,
+            redis_port=redis_port,
+            redis_db=redis_db,
+            use_redis=use_redis
+        )
         
         # Timing and state
         self.last_keystroke_time = None
@@ -71,7 +86,9 @@ class KeystrokeLogger:
             return
         
         self.is_logging = True
-        self.logger.info(f"Starting keystroke logger (buffer_size={self.buffer_size}, pause_threshold={self.pause_threshold}s, auto_retype={self.auto_retype})")
+        spell_check_status = "enabled" if self.spell_checker else "disabled"
+        buffer_type = "Redis" if self.buffer.use_redis else "Local"
+        self.logger.info(f"Starting keystroke logger (buffer_type={buffer_type}, buffer_size={self.buffer_size}, pause_threshold={self.pause_threshold}s, auto_retype={self.auto_retype}, spell_check={spell_check_status})")
         
         # Start keyboard listener
         self.listener = keyboard.Listener(on_press=self._on_key_press)
@@ -96,6 +113,9 @@ class KeystrokeLogger:
             self.listener.stop()
             self.listener = None
         
+        # Close buffer
+        self.buffer.close()
+        
         self.logger.info("Keystroke logger stopped")
     
     def _on_key_press(self, key):
@@ -112,7 +132,7 @@ class KeystrokeLogger:
             
             # Add keystroke to buffer
             keystroke = self._format_key(key)
-            self.buffer.append(keystroke)
+            self.buffer.add_keystroke(keystroke)
             
             # Update last keystroke time
             self.last_keystroke_time = current_time
@@ -145,11 +165,11 @@ class KeystrokeLogger:
     
     def _log_buffer(self) -> str:
         """Log the current buffer contents and return the keystrokes string."""
-        if not self.buffer:
+        keystrokes = self.buffer.get_text()
+        
+        if not keystrokes:
             return ""
         
-        # Convert buffer to string
-        keystrokes = ''.join(self.buffer)
         timestamp = datetime.now().isoformat()
         
         # Create log message
@@ -168,7 +188,7 @@ class KeystrokeLogger:
         return keystrokes
     
     def _retype_keystrokes(self, keystrokes: str):
-        """Delete and retype the keystrokes."""
+        """Delete and retype the keystrokes with optional spell checking."""
         try:
             # Start retyping in a separate thread to avoid blocking
             threading.Thread(target=self._retype_thread, args=(keystrokes,), daemon=True).start()
@@ -183,17 +203,33 @@ class KeystrokeLogger:
             # Set retyping flag to prevent logging during retype
             self.is_retyping = True
             
+            # Calculate deletion length by simulating the typing process
+            deletion_count = self._calculate_deletion_length(keystrokes)
+            
+            # Apply spell checking if available
+            corrected_keystrokes = keystrokes
+            corrections_made = []
+            
+            if self.spell_checker:
+                corrected_keystrokes, corrections_made = self.spell_checker.analyze_and_correct_keystrokes(keystrokes)
+                
+                if corrections_made:
+                    self.logger.info(f"Spell check corrections: {corrections_made}")
+                    self.logger.info(f"Original: {keystrokes}")
+                    self.logger.info(f"Corrected: {corrected_keystrokes}")
+            
             # Small delay to ensure the pause is complete
             time.sleep(0.1)
             
-            # Parse keystrokes and convert to actual key actions
-            key_actions = self._parse_keystrokes(keystrokes)
+            # Parse corrected keystrokes for retyping
+            key_actions = self._parse_keystrokes(corrected_keystrokes)
             
-            # Calculate actual text length (excluding modifiers)
-            actual_text_length = self._calculate_text_length(key_actions)
+            # Log deletion information for debugging
+            simulated_text = self._simulate_typing_result(keystrokes)
+            self.logger.info(f"Deletion info: keystrokes={len(keystrokes)}, simulated text='{simulated_text}', deletion count={deletion_count}, retype actions={len(key_actions)}")
             
-            # Delete the actual text (not the number of keystroke actions)
-            for _ in range(actual_text_length):
+            # Delete the actual characters
+            for i in range(deletion_count):
                 self.keyboard_controller.press(Key.backspace)
                 self.keyboard_controller.release(Key.backspace)
                 time.sleep(0.01)  # Small delay between backspaces
@@ -201,7 +237,7 @@ class KeystrokeLogger:
             # Small delay before retyping
             time.sleep(0.1)
             
-            # Retype the keystrokes
+            # Retype the corrected keystrokes
             for action in key_actions:
                 if action['type'] == 'char':
                     self.keyboard_controller.type(action['value'])
@@ -217,7 +253,10 @@ class KeystrokeLogger:
             # Reset retyping flag
             self.is_retyping = False
             
-            self.logger.info(f"Auto-retype completed (deleted {actual_text_length} characters, retyped {len(key_actions)} actions)")
+            if corrections_made:
+                self.logger.info(f"Auto-retype completed with spell corrections (deleted {deletion_count} characters, retyped {len(key_actions)} actions)")
+            else:
+                self.logger.info(f"Auto-retype completed (deleted {deletion_count} characters, retyped {len(key_actions)} actions)")
             
         except Exception as e:
             self.logger.error(f"Error during auto-retype: {e}")
@@ -289,6 +328,49 @@ class KeystrokeLogger:
         
         return text_length
     
+    def _simulate_typing_result(self, keystrokes: str) -> str:
+        """
+        Simulate the typing process to determine what text would actually appear on screen.
+        
+        Args:
+            keystrokes: Raw keystroke string
+            
+        Returns:
+            The text that would actually appear on screen
+        """
+        # Parse keystrokes into actions
+        actions = self._parse_keystrokes(keystrokes)
+        
+        # Simulate the typing process
+        result = ""
+        for action in actions:
+            if action['type'] == 'char':
+                result += action['value']
+            elif action['type'] == 'key':
+                if action['value'] == Key.space:
+                    result += " "
+                elif action['value'] == Key.backspace:
+                    # Remove the last character
+                    if result:
+                        result = result[:-1]
+                # Ignore other special keys for now
+        
+        return result
+    
+    def _calculate_deletion_length(self, keystrokes: str) -> int:
+        """
+        Calculate how many characters should be deleted based on the actual typing result.
+        
+        Args:
+            keystrokes: Raw keystroke string
+            
+        Returns:
+            Number of characters to delete
+        """
+        # Simulate what the typing would produce
+        final_text = self._simulate_typing_result(keystrokes)
+        return len(final_text)
+    
     def get_current_buffer(self) -> str:
         """Get the current buffer contents as a string."""
         with self.lock:
@@ -303,5 +385,6 @@ class KeystrokeLogger:
                 'is_logging': self.is_logging,
                 'last_keystroke_time': self.last_keystroke_time,
                 'auto_retype': self.auto_retype,
-                'is_retyping': self.is_retyping
+                'is_retyping': self.is_retyping,
+                'spell_checker_enabled': self.spell_checker is not None
             } 
