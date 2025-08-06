@@ -21,7 +21,7 @@ class KeystrokeLogger:
                  log_callback: Optional[Callable[[str], None]] = None,
                  auto_retype: bool = True, spell_checker=None,
                  use_redis: bool = True, redis_host: str = 'localhost',
-                 redis_port: int = 6379, redis_db: int = 0):
+                 redis_port: int = 6379, redis_db: int = 0, force_retype: bool = False):
         """
         Initialize the keystroke logger.
         
@@ -35,12 +35,14 @@ class KeystrokeLogger:
             redis_host: Redis server host
             redis_port: Redis server port
             redis_db: Redis database number
+            force_retype: Whether to force retype even for correctly spelled text (for testing)
         """
         self.buffer_size = buffer_size
         self.pause_threshold = pause_threshold
         self.log_callback = log_callback
         self.auto_retype = auto_retype
         self.spell_checker = spell_checker
+        self.force_retype = force_retype
         
         # Use hybrid buffer (Redis + local fallback)
         self.buffer = HybridBuffer(
@@ -215,25 +217,52 @@ class KeystrokeLogger:
             corrections_made = []
             
             if self.spell_checker:
-                corrected_keystrokes, corrections_made = self.spell_checker.analyze_and_correct_keystrokes(keystrokes)
+                # Extract clean text for debugging
+                clean_text = self.spell_checker.extract_words_from_keystrokes(keystrokes)
+                self.logger.info(f"Extracted clean text: '{clean_text}'")
                 
-                if corrections_made:
-                    # Extract clean text for better logging
-                    original_text = self.spell_checker.extract_words_from_keystrokes(keystrokes)
-                    corrected_text = self.spell_checker.extract_words_from_keystrokes(corrected_keystrokes)
+                # Check for misspelled words directly
+                misspelled_words = self.spell_checker.find_misspelled_words(clean_text)
+                self.logger.info(f"Found misspelled words: {misspelled_words}")
+                
+                if misspelled_words:
+                    # Get corrections for each misspelled word
+                    corrections_made = []
+                    for word in misspelled_words:
+                        correction = self.spell_checker.get_correction(word)
+                        if correction != word:
+                            corrections_made.append((word, correction))
+                            self.logger.info(f"Correction: '{word}' → '{correction}'")
                     
-                    self.logger.info("=" * 60)
-                    self.logger.info("SPELL CHECK CORRECTIONS:")
-                    self.logger.info(f"ORIGINAL TEXT: '{original_text}'")
-                    self.logger.info(f"CORRECTED TEXT: '{corrected_text}'")
-                    self.logger.info("CORRECTIONS MADE:")
-                    for original, corrected in corrections_made:
-                        self.logger.info(f"  '{original}' → '{corrected}'")
-                    self.logger.info("=" * 60)
+                    if corrections_made:
+                        # Extract clean text for better logging
+                        original_text = clean_text
+                        corrected_text = self.spell_checker.correct_text(clean_text)
+                        
+                        self.logger.info("=" * 60)
+                        self.logger.info("SPELL CHECK CORRECTIONS:")
+                        self.logger.info(f"ORIGINAL TEXT: '{original_text}'")
+                        self.logger.info(f"CORRECTED TEXT: '{corrected_text}'")
+                        self.logger.info("CORRECTIONS MADE:")
+                        for original, corrected in corrections_made:
+                            self.logger.info(f"  '{original}' → '{corrected}'")
+                        self.logger.info("=" * 60)
+                    else:
+                        if self.force_retype:
+                            self.logger.info("Force retype enabled - retyping even without corrections")
+                            corrections_made = [("FORCED", "FORCED")]  # Dummy correction to trigger retype
+                        else:
+                            self.logger.info("No valid corrections found - skipping retype")
+                            self.is_retyping = False
+                            return
                 else:
-                    self.logger.info("No spell check corrections needed - skipping retype")
-                    self.is_retyping = False
-                    return
+                    if self.force_retype:
+                        self.logger.info("Force retype enabled - retyping even without misspellings")
+                        corrections_made = [("FORCED", "FORCED")]  # Dummy correction to trigger retype
+                    else:
+                        self.logger.info("No misspelled words found - skipping retype")
+                        self.is_retyping = False
+                        return
             
             # If no spell checker is available, skip retyping
             if not self.spell_checker:
@@ -337,8 +366,7 @@ class KeystrokeLogger:
             self.logger.info("-" * 60)
             
         except Exception as e:
-            self.logger.error(f"Error during auto-retype: {e}")
-            # Make sure to reset the flag even if there's an error
+            self.logger.error(f"Error during retype: {e}")
             self.is_retyping = False
     
     def _text_to_keystrokes(self, text: str) -> str:

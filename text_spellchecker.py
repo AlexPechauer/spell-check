@@ -126,10 +126,36 @@ class TextSpellChecker:
         # Split text into words, preserving punctuation and apostrophes
         words = re.findall(r"\b[\w']+\b", text.lower())
         
-        # Find misspelled words
-        misspelled = self.spell_checker.unknown(words)
+        # Filter out very short words and common contractions
+        filtered_words = []
+        for word in words:
+            # Skip very short words (likely not real misspellings)
+            if len(word) <= 2:
+                continue
+            
+            # Skip common contractions that might be flagged incorrectly
+            if word in ['didn', 'don', 'won', 'can', 'isn', 'aren', 'wasn', 'weren', 
+                       'hasn', 'haven', 'hadn', 'wouldn', 'couldn', 'shouldn']:
+                continue
+            
+            filtered_words.append(word)
         
-        return list(misspelled)
+        # Find misspelled words
+        misspelled = self.spell_checker.unknown(filtered_words)
+        
+        # Additional filtering: only include words that have valid corrections
+        final_misspelled = []
+        for word in misspelled:
+            correction = self.spell_checker.correction(word)
+            if correction and correction != word and len(correction) > 0:
+                final_misspelled.append(word)
+        
+        self.logger.debug(f"Text: '{text}'")
+        self.logger.debug(f"Words found: {words}")
+        self.logger.debug(f"Filtered words: {filtered_words}")
+        self.logger.debug(f"Misspelled words: {final_misspelled}")
+        
+        return final_misspelled
     
     def get_correction(self, word: str) -> str:
         """
@@ -170,21 +196,32 @@ class TextSpellChecker:
         
         # Check for contractions first
         if word_lower in contractions:
-            return contractions[word_lower]
+            correction = contractions[word_lower]
+            self.logger.debug(f"Contraction correction: '{word}' → '{correction}'")
+            return correction
         
         # Get spell checker correction
         correction = self.spell_checker.correction(word_lower)
         
         # Only return correction if it's significantly different and not empty
         if correction and correction != word_lower and len(correction) > 0:
-            # Preserve original case
-            if word.isupper():
-                return correction.upper()
-            elif word.istitle():
-                return correction.title()
+            # Additional validation: make sure the correction is reasonable
+            # Check if the correction is in the dictionary
+            if correction in self.spell_checker:
+                # Preserve original case
+                if word.isupper():
+                    final_correction = correction.upper()
+                elif word.istitle():
+                    final_correction = correction.title()
+                else:
+                    final_correction = correction
+                
+                self.logger.debug(f"Spell checker correction: '{word}' → '{final_correction}'")
+                return final_correction
             else:
-                return correction
+                self.logger.debug(f"Correction '{correction}' not in dictionary, keeping original: '{word}'")
         
+        self.logger.debug(f"No valid correction found for: '{word}'")
         return word
     
     def correct_text(self, text: str) -> str:
@@ -249,17 +286,42 @@ class TextSpellChecker:
             if correction != word:
                 corrections.append((word, correction))
         
-        # Create corrected keystrokes by replacing misspelled words
-        corrected_keystrokes = keystrokes
-        
+        # For keystroke correction, we'll use the corrected clean text
+        # and convert it back to keystrokes rather than trying to replace within keystrokes
+        corrected_clean_text = clean_text
         for original, corrected in corrections:
-            # Replace the word in the keystroke string
-            # This is a simplified approach - in practice, we might need more sophisticated parsing
-            corrected_keystrokes = self._replace_word_in_keystrokes(
-                corrected_keystrokes, original, corrected
-            )
+            # Use case-insensitive replacement to preserve original case
+            pattern = re.compile(re.escape(original), re.IGNORECASE)
+            corrected_clean_text = pattern.sub(corrected, corrected_clean_text)
+        
+        # Convert the corrected clean text back to keystrokes
+        corrected_keystrokes = self._text_to_keystrokes(corrected_clean_text)
         
         return corrected_keystrokes, corrections
+    
+    def _text_to_keystrokes(self, text: str) -> str:
+        """
+        Convert clean text back to keystroke format.
+        
+        Args:
+            text: Clean text to convert
+            
+        Returns:
+            Keystroke string
+        """
+        if not text:
+            return ""
+        
+        keystrokes = ""
+        for char in text:
+            if char == ' ':
+                keystrokes += "[SPACE]"
+            elif char.isupper():
+                keystrokes += f"[SHIFT]{char.lower()}"
+            else:
+                keystrokes += char
+        
+        return keystrokes
     
     def _replace_word_in_keystrokes(self, keystrokes: str, original: str, corrected: str) -> str:
         """
@@ -273,12 +335,8 @@ class TextSpellChecker:
         Returns:
             Keystroke string with the word replaced
         """
-        # This is a simplified implementation
-        # In practice, we'd need to parse the keystrokes more carefully
-        # to handle cases where the word might be split by special keys
-        
-        # For now, we'll do a simple replacement
-        # This works for basic cases but might need refinement
+        # This method is now deprecated in favor of the approach in analyze_and_correct_keystrokes
+        # which converts clean text back to keystrokes
         return keystrokes.replace(original, corrected)
     
     def add_custom_word(self, word: str):
