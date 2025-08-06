@@ -374,17 +374,19 @@ class KeystrokeLogger:
     def get_current_buffer(self) -> str:
         """Get the current buffer contents as a string."""
         with self.lock:
-            return ''.join(self.buffer)
+            return self.buffer.get_text()
     
     def get_buffer_stats(self) -> dict:
         """Get statistics about the current buffer."""
         with self.lock:
+            buffer_stats = self.buffer.get_stats()
             return {
-                'buffer_size': len(self.buffer),
+                'buffer_size': buffer_stats.get('keystroke_count', 0),
                 'max_buffer_size': self.buffer_size,
                 'is_logging': self.is_logging,
                 'last_keystroke_time': self.last_keystroke_time,
                 'auto_retype': self.auto_retype,
                 'is_retyping': self.is_retyping,
-                'spell_checker_enabled': self.spell_checker is not None
+                'spell_checker_enabled': self.spell_checker is not None,
+                'buffer_type': buffer_stats.get('buffer_type', 'unknown')
             } 

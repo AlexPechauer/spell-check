@@ -118,14 +118,16 @@ def test_buffer_behavior():
             time.sleep(0.01)
         
         print(f"Buffer after sentence {i+1}: '{logger.get_current_buffer()}'")
-        print(f"Buffer size: {len(logger.buffer)}")
+        buffer_stats = logger.buffer.get_stats()
+        print(f"Buffer size: {buffer_stats.get('keystroke_count', 0)}")
         
         # Simulate pause
         print("Simulating pause...")
         time.sleep(0.6)
         
         print(f"Buffer after pause: '{logger.get_current_buffer()}'")
-        print(f"Buffer size: {len(logger.buffer)}")
+        buffer_stats = logger.buffer.get_stats()
+        print(f"Buffer size: {buffer_stats.get('keystroke_count', 0)}")
 
 
 def test_actual_deletion_simulation():
