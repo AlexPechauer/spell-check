@@ -26,7 +26,14 @@ class SignalHandler:
 
 def custom_log_callback(keystrokes: str):
     """Custom callback function for logged keystrokes."""
-    print(f"Logged keystrokes: {keystrokes}")
+    # Extract clean text for display
+    try:
+        from text_spellchecker import TextSpellChecker
+        spell_checker = TextSpellChecker()
+        clean_text = spell_checker.extract_words_from_keystrokes(keystrokes)
+        print(f"📝 TYPED: '{clean_text}'")
+    except:
+        print(f"📝 TYPED: '{keystrokes}'")
 
 
 def main():
@@ -48,19 +55,23 @@ def main():
     redis_db = int(os.getenv('REDIS_DB', '0'))
     
     # Print configuration
-    print("=== Keystroke Logger ===")
-    print(f"Buffer size: {buffer_size}")
-    print(f"Pause threshold: {pause_threshold} seconds")
-    print(f"Auto-retype: {auto_retype}")
-    print(f"Spell check: {enable_spell_check}")
+    print("=" * 60)
+    print("🔤 SPELL-CHECK KEYSTROKE LOGGER")
+    print("=" * 60)
+    print("CONFIGURATION:")
+    print(f"  Buffer size: {buffer_size} keystrokes")
+    print(f"  Pause threshold: {pause_threshold} seconds")
+    print(f"  Auto-retype: {'✅ ENABLED' if auto_retype else '❌ DISABLED'}")
+    print(f"  Spell check: {'✅ ENABLED' if enable_spell_check else '❌ DISABLED'}")
     if enable_spell_check:
-        print(f"Spell check language: {spell_check_language}")
-    print(f"Use Redis: {use_redis}")
+        print(f"  Spell check language: {spell_check_language}")
+    print(f"  Redis buffer: {'✅ ENABLED' if use_redis else '❌ DISABLED'}")
     if use_redis:
-        print(f"Redis host: {redis_host}:{redis_port}")
-        print(f"Redis database: {redis_db}")
-    print("Press Ctrl+C to stop")
-    print("=" * 25)
+        print(f"  Redis connection: {redis_host}:{redis_port}")
+    print("=" * 60)
+    print("📝 Start typing to see spell check in action!")
+    print("   Press Ctrl+C to stop")
+    print("=" * 60)
     
     # Initialize spell checker if enabled
     spell_checker = None

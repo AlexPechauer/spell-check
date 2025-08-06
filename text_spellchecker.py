@@ -82,6 +82,10 @@ class TextSpellChecker:
                 elif key_name == 'tab':
                     result += "\t"
                     shift_pressed = False
+                elif key_name == 'apostrophe':
+                    # Add apostrophe character
+                    result += "'"
+                    shift_pressed = False
                 # Ignore other special keys for now
                 
                 i = end + 1
@@ -119,8 +123,8 @@ class TextSpellChecker:
         if not text:
             return []
         
-        # Split text into words, preserving punctuation
-        words = re.findall(r'\b\w+\b', text.lower())
+        # Split text into words, preserving punctuation and apostrophes
+        words = re.findall(r"\b[\w']+\b", text.lower())
         
         # Find misspelled words
         misspelled = self.spell_checker.unknown(words)
@@ -212,7 +216,7 @@ class TextSpellChecker:
                 # Use case-insensitive replacement to preserve original case
                 pattern = re.compile(re.escape(word), re.IGNORECASE)
                 corrected_text = pattern.sub(correction, corrected_text)
-                self.logger.info(f"Corrected '{word}' to '{correction}'")
+                self.logger.info(f"SPELL CHECK: '{word}' → '{correction}'")
         
         return corrected_text
     
@@ -316,8 +320,9 @@ class TextSpellChecker:
         
         misspelled_positions = []
         
-        # Find all word boundaries with their positions
-        for match in re.finditer(r'\b\w+\b', text):
+        # Find all word boundaries with their positions, including apostrophes
+        # This regex matches words that can contain apostrophes (like contractions)
+        for match in re.finditer(r"\b[\w']+\b", text):
             word = match.group()
             start_pos = match.start()
             end_pos = match.end()

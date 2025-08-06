@@ -172,8 +172,15 @@ class KeystrokeLogger:
         
         timestamp = datetime.now().isoformat()
         
-        # Create log message
-        log_message = f"[{timestamp}] Keystrokes: {keystrokes}"
+        # Extract clean text for better logging
+        clean_text = ""
+        if self.spell_checker:
+            clean_text = self.spell_checker.extract_words_from_keystrokes(keystrokes)
+        
+        # Create detailed log message
+        log_message = f"[{timestamp}] TYPED TEXT: '{clean_text}'"
+        if clean_text != keystrokes:
+            log_message += f" (raw: {keystrokes})"
         
         # Log to file
         self.logger.info(log_message)
@@ -211,9 +218,18 @@ class KeystrokeLogger:
                 corrected_keystrokes, corrections_made = self.spell_checker.analyze_and_correct_keystrokes(keystrokes)
                 
                 if corrections_made:
-                    self.logger.info(f"Spell check corrections: {corrections_made}")
-                    self.logger.info(f"Original: {keystrokes}")
-                    self.logger.info(f"Corrected: {corrected_keystrokes}")
+                    # Extract clean text for better logging
+                    original_text = self.spell_checker.extract_words_from_keystrokes(keystrokes)
+                    corrected_text = self.spell_checker.extract_words_from_keystrokes(corrected_keystrokes)
+                    
+                    self.logger.info("=" * 60)
+                    self.logger.info("SPELL CHECK CORRECTIONS:")
+                    self.logger.info(f"ORIGINAL TEXT: '{original_text}'")
+                    self.logger.info(f"CORRECTED TEXT: '{corrected_text}'")
+                    self.logger.info("CORRECTIONS MADE:")
+                    for original, corrected in corrections_made:
+                        self.logger.info(f"  '{original}' → '{corrected}'")
+                    self.logger.info("=" * 60)
                 else:
                     self.logger.info("No spell check corrections needed - skipping retype")
                     self.is_retyping = False
@@ -246,8 +262,12 @@ class KeystrokeLogger:
             time.sleep(0.1)
             
             # Log targeted correction information
-            self.logger.info(f"Targeted correction: deleting {characters_to_delete} characters from position {deletion_start_pos}")
-            self.logger.info(f"Corrections: {corrections_with_positions}")
+            self.logger.info("TARGETED CORRECTION DETAILS:")
+            self.logger.info(f"  Deleting {characters_to_delete} characters from position {deletion_start_pos}")
+            self.logger.info(f"  Text to delete: '{clean_text[deletion_start_pos:]}'")
+            self.logger.info("  Corrections to apply:")
+            for original_word, corrected_word, start_pos, end_pos in corrections_with_positions:
+                self.logger.info(f"    '{original_word}' → '{corrected_word}' (pos {start_pos}-{end_pos})")
             
             # Delete only the necessary characters
             for i in range(characters_to_delete):
@@ -262,19 +282,33 @@ class KeystrokeLogger:
             text_to_retype = clean_text[deletion_start_pos:]
             
             # Apply corrections to the text we're retyping
-            corrected_text_to_retype = text_to_retype
+            # Sort corrections by position in reverse order to avoid shifting issues
+            corrections_to_apply = []
             for original_word, corrected_word, start_pos, end_pos in corrections_with_positions:
                 # Adjust positions relative to the text we're retyping
                 relative_start = start_pos - deletion_start_pos
                 relative_end = end_pos - deletion_start_pos
                 
                 if relative_start >= 0 and relative_end <= len(text_to_retype):
-                    # Replace the word in the text to retype
-                    corrected_text_to_retype = (
-                        corrected_text_to_retype[:relative_start] + 
-                        corrected_word + 
-                        corrected_text_to_retype[relative_end:]
-                    )
+                    corrections_to_apply.append((original_word, corrected_word, relative_start, relative_end))
+            
+            # Apply corrections in reverse order to avoid position shifting
+            corrected_text_to_retype = text_to_retype
+            corrections_to_apply.sort(key=lambda x: x[2], reverse=True)  # Sort by start position in reverse order
+            
+            self.logger.info(f"  Original text to retype: '{text_to_retype}'")
+            self.logger.info(f"  Applying {len(corrections_to_apply)} corrections in reverse order:")
+            
+            for original_word, corrected_word, relative_start, relative_end in corrections_to_apply:
+                self.logger.info(f"    Replacing '{original_word}' → '{corrected_word}' at pos {relative_start}-{relative_end}")
+                # Replace the word in the text to retype
+                corrected_text_to_retype = (
+                    corrected_text_to_retype[:relative_start] + 
+                    corrected_word + 
+                    corrected_text_to_retype[relative_end:]
+                )
+            
+            self.logger.info(f"  Final corrected text: '{corrected_text_to_retype}'")
             
             # Convert the corrected text back to keystrokes for retyping
             retype_keystrokes = self._text_to_keystrokes(corrected_text_to_retype)
@@ -296,7 +330,11 @@ class KeystrokeLogger:
             # Reset retyping flag
             self.is_retyping = False
             
-            self.logger.info(f"Targeted auto-retype completed (deleted {characters_to_delete} characters, retyped {len(key_actions)} actions)")
+            self.logger.info("AUTO-RETYPE COMPLETED:")
+            self.logger.info(f"  Deleted {characters_to_delete} characters")
+            self.logger.info(f"  Retyped {len(key_actions)} keystroke actions")
+            self.logger.info(f"  Final result: '{corrected_text_to_retype}'")
+            self.logger.info("-" * 60)
             
         except Exception as e:
             self.logger.error(f"Error during auto-retype: {e}")
@@ -318,6 +356,8 @@ class KeystrokeLogger:
         for char in text:
             if char == ' ':
                 keystrokes += "[SPACE]"
+            elif char == "'":
+                keystrokes += "[APOSTROPHE]"
             elif char.isupper():
                 keystrokes += f"[SHIFT]{char.lower()}"
             else:
@@ -354,6 +394,8 @@ class KeystrokeLogger:
                     actions.append({'type': 'key', 'value': Key.enter})
                 elif key_name == 'tab':
                     actions.append({'type': 'key', 'value': Key.tab})
+                elif key_name == 'apostrophe':
+                    actions.append({'type': 'char', 'value': "'"})
                 elif key_name == 'cmd':
                     actions.append({'type': 'modifier', 'value': 'cmd'})
                 elif key_name == 'ctrl':
