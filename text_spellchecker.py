@@ -32,7 +32,7 @@ class TextSpellChecker:
     
     def extract_words_from_keystrokes(self, keystrokes: str) -> str:
         """
-        Extract actual text from keystroke string by removing special key markers.
+        Extract actual text from keystroke string by simulating the typing process.
         
         Args:
             keystrokes: String containing keystrokes with special key markers
@@ -40,23 +40,71 @@ class TextSpellChecker:
         Returns:
             Clean text string with only actual characters
         """
-        # Remove special key markers like [SHIFT], [SPACE], [BACKSPACE], etc.
-        # Keep only actual characters and spaces
-        text = keystrokes
+        # Handle edge cases
+        if keystrokes is None:
+            return ""
         
-        # Replace [SPACE] with actual spaces
-        text = re.sub(r'\[SPACE\]', ' ', text)
+        if not keystrokes:
+            return ""
         
-        # Remove other special key markers
-        text = re.sub(r'\[[A-Z]+\]', '', text)
+        # Simulate the typing process to get the final text
+        result = ""
+        i = 0
+        shift_pressed = False
         
-        # Clean up multiple spaces
-        text = re.sub(r'\s+', ' ', text)
+        while i < len(keystrokes):
+            if keystrokes[i] == '[':
+                # Find the closing bracket
+                end = keystrokes.find(']', i)
+                if end == -1:
+                    # No closing bracket, treat as regular character
+                    result += keystrokes[i]
+                    i += 1
+                    continue
+                
+                # Extract the key name
+                key_name = keystrokes[i+1:end].lower()
+                
+                # Handle special keys
+                if key_name == 'space':
+                    result += " "
+                    shift_pressed = False
+                elif key_name == 'backspace':
+                    # Remove the last character
+                    if result:
+                        result = result[:-1]
+                elif key_name == 'shift':
+                    # Shift key - next character will be uppercase
+                    shift_pressed = True
+                elif key_name == 'enter':
+                    result += "\n"
+                    shift_pressed = False
+                elif key_name == 'tab':
+                    result += "\t"
+                    shift_pressed = False
+                # Ignore other special keys for now
+                
+                i = end + 1
+            else:
+                # Regular character
+                if shift_pressed:
+                    result += keystrokes[i].upper()
+                    shift_pressed = False
+                else:
+                    result += keystrokes[i]
+                i += 1
         
-        # Strip leading/trailing whitespace
-        text = text.strip()
+        # Clean up multiple spaces and normalize
+        # First normalize multiple newlines and tabs to single
+        result = re.sub(r'\n+', '\n', result)  # Normalize multiple newlines to single
+        result = re.sub(r'\t+', '\t', result)  # Normalize multiple tabs to single
+        # Clean up multiple spaces (but not tabs or newlines)
+        result = re.sub(r' +', ' ', result)  # Clean up multiple spaces to single space
+        # Only strip leading/trailing spaces if there are other characters
+        if result and not result.isspace():
+            result = result.strip(' ')
         
-        return text
+        return result
     
     def find_misspelled_words(self, text: str) -> List[str]:
         """
@@ -89,8 +137,51 @@ class TextSpellChecker:
         Returns:
             Corrected word, or original word if no good correction found
         """
-        correction = self.spell_checker.correction(word)
-        return correction if correction else word
+        # Handle edge cases
+        if not word or word.strip() == "":
+            return word
+        
+        # Handle common contractions and edge cases
+        word_lower = word.lower()
+        
+        # Common contractions
+        contractions = {
+            "didn": "didn't",
+            "don": "don't",
+            "won": "won't",
+            "can": "can't",
+            "isn": "isn't",
+            "aren": "aren't",
+            "wasn": "wasn't",
+            "weren": "weren't",
+            "hasn": "hasn't",
+            "haven": "haven't",
+            "hadn": "hadn't",
+            "wouldn": "wouldn't",
+            "couldn": "couldn't",
+            "shouldn": "shouldn't",
+            "mightn": "mightn't",
+            "mustn": "mustn't"
+        }
+        
+        # Check for contractions first
+        if word_lower in contractions:
+            return contractions[word_lower]
+        
+        # Get spell checker correction
+        correction = self.spell_checker.correction(word_lower)
+        
+        # Only return correction if it's significantly different and not empty
+        if correction and correction != word_lower and len(correction) > 0:
+            # Preserve original case
+            if word.isupper():
+                return correction.upper()
+            elif word.istitle():
+                return correction.title()
+            else:
+                return correction
+        
+        return word
     
     def correct_text(self, text: str) -> str:
         """
@@ -209,3 +300,72 @@ class TextSpellChecker:
         """
         suggestions = self.spell_checker.candidates(word)
         return list(suggestions)[:max_suggestions] 
+
+    def find_misspelled_words_with_positions(self, text: str) -> List[Tuple[str, int, int]]:
+        """
+        Find all misspelled words in the given text with their start and end positions.
+        
+        Args:
+            text: Text to check for misspellings
+            
+        Returns:
+            List of tuples: (word, start_position, end_position)
+        """
+        if not text:
+            return []
+        
+        misspelled_positions = []
+        
+        # Find all word boundaries with their positions
+        for match in re.finditer(r'\b\w+\b', text):
+            word = match.group()
+            start_pos = match.start()
+            end_pos = match.end()
+            
+            # Check if this word is misspelled (case-insensitive)
+            if word.lower() not in self.spell_checker:
+                # Also check if the correction is significantly different
+                correction = self.spell_checker.correction(word.lower())
+                if correction and correction != word.lower() and len(correction) > 0:
+                    misspelled_positions.append((word, start_pos, end_pos))
+        
+        return misspelled_positions
+    
+    def get_targeted_correction_info(self, keystrokes: str) -> Tuple[str, List[Tuple[str, str, int, int]], int]:
+        """
+        Get information needed for targeted correction (delete only what's necessary).
+        
+        Args:
+            keystrokes: Raw keystroke string from the buffer
+            
+        Returns:
+            Tuple of (clean_text, corrections_with_positions, deletion_start_position)
+            corrections_with_positions: List of (original_word, corrected_word, start_pos, end_pos)
+            deletion_start_position: Position to start deleting from
+        """
+        # Extract clean text from keystrokes
+        clean_text = self.extract_words_from_keystrokes(keystrokes)
+        
+        if not clean_text:
+            return clean_text, [], 0
+        
+        # Find misspelled words with their positions
+        misspelled_positions = self.find_misspelled_words_with_positions(clean_text)
+        
+        if not misspelled_positions:
+            return clean_text, [], 0
+        
+        # Get corrections for each misspelled word
+        corrections_with_positions = []
+        for word, start_pos, end_pos in misspelled_positions:
+            correction = self.get_correction(word)
+            if correction != word:
+                corrections_with_positions.append((word, correction, start_pos, end_pos))
+        
+        # Find the earliest position to start deleting from
+        if corrections_with_positions:
+            deletion_start_position = min(start_pos for _, _, start_pos, _ in corrections_with_positions)
+        else:
+            deletion_start_position = 0
+        
+        return clean_text, corrections_with_positions, deletion_start_position 

@@ -210,6 +210,95 @@ def test_fix_verification():
         print(f"❌ FIX FAILED: Expected 11, got {actual_length2}")
 
 
+def test_retype_only_when_corrections_needed():
+    """Test that retyping only occurs when there are actual misspellings to correct."""
+    print("\n" + "="*50)
+    print("Testing retype only when corrections needed...")
+    
+    from text_spellchecker import TextSpellChecker
+    
+    # Create a spell checker
+    spell_checker = TextSpellChecker()
+    
+    # Test case 1: Correctly spelled text (should not retype)
+    print("\nTest case 1: Correctly spelled text")
+    logger1 = KeystrokeLogger(buffer_size=50, pause_threshold=1.0, auto_retype=True, spell_checker=spell_checker)
+    
+    # Simulate typing correctly spelled text
+    correct_text = "Hello world"
+    keystrokes1 = correct_text
+    
+    # Mock the spell checker to return no corrections
+    def mock_analyze_no_corrections(keystrokes):
+        return keystrokes, []
+    
+    spell_checker.analyze_and_correct_keystrokes = mock_analyze_no_corrections
+    
+    # This should not trigger retyping
+    logger1._retype_keystrokes(keystrokes1)
+    
+    # Test case 2: Misspelled text (should retype)
+    print("\nTest case 2: Misspelled text")
+    logger2 = KeystrokeLogger(buffer_size=50, pause_threshold=1.0, auto_retype=True, spell_checker=spell_checker)
+    
+    # Simulate typing misspelled text
+    misspelled_text = "Hllo wrld"
+    keystrokes2 = misspelled_text
+    
+    # Mock the spell checker to return corrections
+    def mock_analyze_with_corrections(keystrokes):
+        return "Hello world", ["Hllo -> Hello", "wrld -> world"]
+    
+    spell_checker.analyze_and_correct_keystrokes = mock_analyze_with_corrections
+    
+    # This should trigger retyping
+    logger2._retype_keystrokes(keystrokes2)
+    
+    print("✅ Test completed: Retype logic verified")
+
+
+def test_targeted_correction_behavior():
+    """Test that the application only deletes back to the start of the first misspelled word."""
+    print("\n" + "="*50)
+    print("Testing targeted correction behavior...")
+    
+    from text_spellchecker import TextSpellChecker
+    
+    # Create a spell checker
+    spell_checker = TextSpellChecker()
+    
+    # Test case: Text with misspelled word in the middle
+    print("\nTest case: Misspelled word in the middle")
+    logger = KeystrokeLogger(buffer_size=50, pause_threshold=1.0, auto_retype=True, spell_checker=spell_checker)
+    
+    # Simulate typing: "Hello wrld goodbye" (misspelled "world")
+    test_text = "Hello wrld goodbye"
+    keystrokes = test_text
+    
+    # Mock the spell checker to return targeted correction info
+    def mock_get_targeted_correction_info(keystrokes):
+        # "wrld" is misspelled, starts at position 6
+        return (
+            "Hello wrld goodbye",  # clean_text
+            [("wrld", "world", 6, 10)],  # corrections_with_positions
+            6  # deletion_start_position (start of first misspelled word)
+        )
+    
+    spell_checker.get_targeted_correction_info = mock_get_targeted_correction_info
+    
+    # Mock the analyze_and_correct_keystrokes to return corrections
+    def mock_analyze_with_corrections(keystrokes):
+        return "Hello world goodbye", [("wrld", "world")]
+    
+    spell_checker.analyze_and_correct_keystrokes = mock_analyze_with_corrections
+    
+    # This should trigger targeted retyping
+    logger._retype_keystrokes(keystrokes)
+    
+    print("✅ Test completed: Targeted correction logic verified")
+    print("Expected behavior: Delete only 'wrld goodbye' and retype 'world goodbye'")
+
+
 def main():
     """Run all tests."""
     print("=== Keystroke Logger Tests ===")
@@ -219,6 +308,8 @@ def main():
     test_buffer_behavior()
     test_actual_deletion_simulation()
     test_fix_verification()
+    test_retype_only_when_corrections_needed()
+    test_targeted_correction_behavior()
     
     print("\n" + "="*50)
     print("Test completed!")

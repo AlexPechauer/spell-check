@@ -203,9 +203,6 @@ class KeystrokeLogger:
             # Set retyping flag to prevent logging during retype
             self.is_retyping = True
             
-            # Calculate deletion length by simulating the typing process
-            deletion_count = self._calculate_deletion_length(keystrokes)
-            
             # Apply spell checking if available
             corrected_keystrokes = keystrokes
             corrections_made = []
@@ -217,19 +214,43 @@ class KeystrokeLogger:
                     self.logger.info(f"Spell check corrections: {corrections_made}")
                     self.logger.info(f"Original: {keystrokes}")
                     self.logger.info(f"Corrected: {corrected_keystrokes}")
+                else:
+                    self.logger.info("No spell check corrections needed - skipping retype")
+                    self.is_retyping = False
+                    return
+            
+            # If no spell checker is available, skip retyping
+            if not self.spell_checker:
+                self.logger.info("No spell checker available - skipping retype")
+                self.is_retyping = False
+                return
+            
+            # Only proceed if there are corrections to make
+            if not corrections_made:
+                self.logger.info("No corrections needed - skipping retype")
+                self.is_retyping = False
+                return
+            
+            # Get targeted correction information
+            clean_text, corrections_with_positions, deletion_start_pos = self.spell_checker.get_targeted_correction_info(keystrokes)
+            
+            if not corrections_with_positions:
+                self.logger.info("No corrections found in targeted analysis - skipping retype")
+                self.is_retyping = False
+                return
+            
+            # Calculate how many characters to delete (from deletion start to end of text)
+            characters_to_delete = len(clean_text) - deletion_start_pos
             
             # Small delay to ensure the pause is complete
             time.sleep(0.1)
             
-            # Parse corrected keystrokes for retyping
-            key_actions = self._parse_keystrokes(corrected_keystrokes)
+            # Log targeted correction information
+            self.logger.info(f"Targeted correction: deleting {characters_to_delete} characters from position {deletion_start_pos}")
+            self.logger.info(f"Corrections: {corrections_with_positions}")
             
-            # Log deletion information for debugging
-            simulated_text = self._simulate_typing_result(keystrokes)
-            self.logger.info(f"Deletion info: keystrokes={len(keystrokes)}, simulated text='{simulated_text}', deletion count={deletion_count}, retype actions={len(key_actions)}")
-            
-            # Delete the actual characters
-            for i in range(deletion_count):
+            # Delete only the necessary characters
+            for i in range(characters_to_delete):
                 self.keyboard_controller.press(Key.backspace)
                 self.keyboard_controller.release(Key.backspace)
                 time.sleep(0.01)  # Small delay between backspaces
@@ -237,7 +258,29 @@ class KeystrokeLogger:
             # Small delay before retyping
             time.sleep(0.1)
             
-            # Retype the corrected keystrokes
+            # Build the corrected text to retype (from deletion start position to end)
+            text_to_retype = clean_text[deletion_start_pos:]
+            
+            # Apply corrections to the text we're retyping
+            corrected_text_to_retype = text_to_retype
+            for original_word, corrected_word, start_pos, end_pos in corrections_with_positions:
+                # Adjust positions relative to the text we're retyping
+                relative_start = start_pos - deletion_start_pos
+                relative_end = end_pos - deletion_start_pos
+                
+                if relative_start >= 0 and relative_end <= len(text_to_retype):
+                    # Replace the word in the text to retype
+                    corrected_text_to_retype = (
+                        corrected_text_to_retype[:relative_start] + 
+                        corrected_word + 
+                        corrected_text_to_retype[relative_end:]
+                    )
+            
+            # Convert the corrected text back to keystrokes for retyping
+            retype_keystrokes = self._text_to_keystrokes(corrected_text_to_retype)
+            key_actions = self._parse_keystrokes(retype_keystrokes)
+            
+            # Retype the corrected text
             for action in key_actions:
                 if action['type'] == 'char':
                     self.keyboard_controller.type(action['value'])
@@ -253,16 +296,35 @@ class KeystrokeLogger:
             # Reset retyping flag
             self.is_retyping = False
             
-            if corrections_made:
-                self.logger.info(f"Auto-retype completed with spell corrections (deleted {deletion_count} characters, retyped {len(key_actions)} actions)")
-            else:
-                self.logger.info(f"Auto-retype completed (deleted {deletion_count} characters, retyped {len(key_actions)} actions)")
+            self.logger.info(f"Targeted auto-retype completed (deleted {characters_to_delete} characters, retyped {len(key_actions)} actions)")
             
         except Exception as e:
             self.logger.error(f"Error during auto-retype: {e}")
             # Make sure to reset the flag even if there's an error
             self.is_retyping = False
     
+    def _text_to_keystrokes(self, text: str) -> str:
+        """
+        Convert text back to keystroke format for retyping.
+        
+        Args:
+            text: Text to convert to keystrokes
+            
+        Returns:
+            Keystroke string representation
+        """
+        keystrokes = ""
+        
+        for char in text:
+            if char == ' ':
+                keystrokes += "[SPACE]"
+            elif char.isupper():
+                keystrokes += f"[SHIFT]{char.lower()}"
+            else:
+                keystrokes += char
+        
+        return keystrokes
+
     def _parse_keystrokes(self, keystrokes: str) -> list:
         """Parse keystrokes string and convert to list of key actions."""
         actions = []
